@@ -1,0 +1,93 @@
+# Open WebUI frontend for SGLang
+# Connects to a running sglang-runtime on localhost:30000.
+# Start sglang-runtime first, then activate this environment.
+version = 1
+
+[install]
+open-webui-triton.pkg-path = "flox/open-webui-triton"
+open-webui-triton.systems = ["x86_64-linux"]
+uv.pkg-path = "uv"
+gum.pkg-path = "gum"
+python311.pkg-path = "python311Full"
+gcc-unwrapped.pkg-path = "gcc-unwrapped"
+gcc-unwrapped.systems = ["x86_64-linux"]
+
+[vars]
+SGLANG_PORT = "30000"
+WEBUI_PORT = "8080"
+
+[hook]
+on-activate = '''
+  # ── Resolve open-webui-triton store path ──────────────────────────
+  _owui_bin="$(which open-webui-triton)"
+  _owui_root="$(dirname "$(dirname "$(readlink -f "$_owui_bin")")")"
+
+  # ── Open WebUI configuration (SGLang backend) ────────────────────
+  export OPENAI_API_BASE_URL="http://127.0.0.1:${SGLANG_PORT}/v1"
+  export OPENAI_API_KEY="${OPENAI_API_KEY:-none}"
+  export DATA_DIR="$FLOX_ENV_CACHE/open-webui-data"
+  export ENABLE_OLLAMA_API="false"
+  export ENABLE_MODEL_FILTER="false"
+  export WEBUI_AUTH="false"
+  export HOST="0.0.0.0"
+  export PORT="$WEBUI_PORT"
+  export OPEN_WEBUI_VENV="$FLOX_ENV_CACHE/venv"
+
+  mkdir -p "$DATA_DIR"
+
+  # ── Venv setup (replicates setup.sh logic, skips Triton/SSH) ─────
+  _req_file="$_owui_root/share/open-webui/requirements.txt"
+  _req_hash=$(sha256sum "$_req_file" | cut -d' ' -f1)
+  if [ -f "$OPEN_WEBUI_VENV/.req_hash" ] && \
+     [ "$(cat "$OPEN_WEBUI_VENV/.req_hash")" = "$_req_hash" ]; then
+    echo "  venv: ready (deps up to date)"
+  else
+    uv venv "$OPEN_WEBUI_VENV" --python python3.11 --quiet 2>/dev/null \
+      || uv venv "$OPEN_WEBUI_VENV" --quiet
+    if command -v gum &>/dev/null; then
+      gum spin --spinner dot --title "Installing Python dependencies (first run)..." -- \
+        uv pip install --python "$OPEN_WEBUI_VENV/bin/python" \
+          -r "$_req_file" --quiet
+    else
+      echo "  venv: installing dependencies (first run)..."
+      uv pip install --python "$OPEN_WEBUI_VENV/bin/python" \
+        -r "$_req_file" --quiet
+    fi
+    echo "$_req_hash" > "$OPEN_WEBUI_VENV/.req_hash"
+    echo "  venv: dependencies installed"
+  fi
+
+  # ── Secret key ───────────────────────────────────────────────────
+  if [ -z "${WEBUI_SECRET_KEY:-}" ]; then
+    _key_file="$DATA_DIR/.webui_secret_key"
+    if [ ! -f "$_key_file" ]; then
+      "$OPEN_WEBUI_VENV/bin/python" -c \
+        "import base64,random; print(base64.b64encode(random.randbytes(12)).decode())" \
+        > "$_key_file"
+    fi
+    export WEBUI_SECRET_KEY="$(cat "$_key_file")"
+  fi
+
+  unset _owui_bin _owui_root _req_file _req_hash _key_file
+'''
+
+[services.open-webui]
+command = """until curl -sf "http://127.0.0.1:${SGLANG_PORT}/health" >/dev/null 2>&1; do \
+  echo "Waiting for SGLang on 127.0.0.1:${SGLANG_PORT}..."; sleep 3; \
+done; \
+echo "SGLang ready — starting Open WebUI on port ${WEBUI_PORT}"; \
+exec open-webui-triton"""
+is-daemon = false
+
+[profile]
+common = '''
+  echo "Open WebUI frontend for SGLang"
+  echo "  backend: http://127.0.0.1:${SGLANG_PORT}/v1"
+  echo "  webui:   http://localhost:${WEBUI_PORT}"
+  echo ""
+  echo "  Start sglang-runtime first, then: flox activate -s"
+'''
+
+[options]
+systems = ["x86_64-linux"]
+cuda-detection = false
